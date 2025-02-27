@@ -448,20 +448,18 @@ def show_status_window():
     status_window.geometry("300x100")
     status_window.resizable(False, False)
     
-    status_label = tk.Label(status_window, text="Monitoring for Canon camera...", pady=10)
+    status_label = tk.Label(status_window, text="Camera Connected", pady=10)
     status_label.pack()
     
-    status_text = tk.Label(status_window, text="Ready and waiting", fg="blue")
+    status_text = tk.Label(status_window, text="", fg="blue")
     status_text.pack()
     
-    def update_status():
-        status_text.config(text=f"Last check: {datetime.now().strftime('%H:%M:%S')}")
-        status_window.after(5000, update_status)
+    # Hide window initially
+    status_window.withdraw()
     
-    update_status()
     return status_window, status_text
 
-def monitor_camera_thread(auto_delete, status_text):
+def monitor_camera_thread(auto_delete, status_window, status_text):
     """
     Background thread to monitor for camera connection
     """
@@ -477,6 +475,8 @@ def monitor_camera_thread(auto_delete, status_text):
             
             # Camera newly connected
             if camera_path and not camera_connected:
+                # Show window when camera is connected
+                status_window.deiconify()
                 status_text.config(text=f"Camera detected at {camera_path}", fg="green")
                 logging.info(f"Canon camera detected at {camera_path}")
                 camera_connected = True
@@ -496,6 +496,7 @@ def monitor_camera_thread(auto_delete, status_text):
                         status_text.config(text=error_msg, fg="red")
                         messagebox.showerror("Folder Error", f"Could not find folder for camera {serial_number}")
                         camera_connected = False
+                        status_window.withdraw()  # Hide window on error
                         continue
                         
                     destination_path = os.path.join(o_drive_path, 'Photos')
@@ -505,21 +506,21 @@ def monitor_camera_thread(auto_delete, status_text):
                     # Copy files from camera
                     copied_files = []
                     print(f'camera_path: {camera_path}')
-                    # Always try to copy - don't check os.path.exists for MTP devices
                     status_text.config(text="Copying files from camera...")
                     logging.info(f"Attempting to copy files from camera: {camera_path}")
                     copied_files = copy_files(camera_path, destination_path, serial_number)
                     print(f'copied_files: {copied_files}')
-                    # Verify backup before deletion
+                    
                     if copied_files:
                         status_text.config(text="Verifying backup...")
                         if verify_backup(copied_files, destination_path, serial_number):
                             status_text.config(text="Backup verification successful!")
-                            # Delete files from camera if enabled
                             if auto_delete:
                                 status_text.config(text="Deleting files from camera...")
                                 delete_files(copied_files, not auto_delete)
                             status_text.config(text="Import complete!", fg="green")
+                            # Keep window visible for 5 seconds after completion
+                            status_window.after(5000, status_window.withdraw)
                         else:
                             error_msg = "Backup verification FAILED!"
                             status_text.config(text=error_msg, fg="red")
@@ -528,22 +529,25 @@ def monitor_camera_thread(auto_delete, status_text):
                     else:
                         status_text.config(text="No files to copy", fg="blue")
                         logging.info("No files found to copy")
+                        # Keep window visible for 3 seconds when no files found
+                        status_window.after(3000, status_window.withdraw)
                 except Exception as e:
                     error_msg = f"Error processing camera: {e}"
                     status_text.config(text=error_msg, fg="red")
                     logging.error(error_msg)
                     messagebox.showerror("Processing Error", error_msg)
+                    status_window.withdraw()  # Hide window on error
             
             # Camera disconnected
             elif not camera_path and camera_connected:
-                status_text.config(text="Camera disconnected. Waiting...", fg="blue")
                 logging.info("Camera disconnected. Waiting for next connection.")
                 camera_connected = False
+                status_window.withdraw()  # Hide window when camera disconnected
             
         except Exception as e:
             error_msg = f"Error in monitor thread: {e}"
             logging.error(error_msg)
-            status_text.config(text=error_msg, fg="red")
+            status_window.withdraw()  # Hide window on error
         
         time.sleep(5)
 
@@ -569,13 +573,13 @@ def main():
     # Configure whether to auto-delete files after transfer
     AUTO_DELETE = True
     
-    # Create status window
+    # Create status window (initially hidden)
     status_window, status_text = show_status_window()
     
     # Start monitoring thread
     monitor_thread = threading.Thread(
         target=monitor_camera_thread,
-        args=(AUTO_DELETE, status_text),
+        args=(AUTO_DELETE, status_window, status_text),
         daemon=True
     )
     monitor_thread.start()
