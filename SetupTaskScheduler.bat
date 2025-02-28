@@ -1,7 +1,7 @@
 @echo off
 
 REM --- Configuration ---
-set "vbsFileName=StartCameraImport.vbs"
+set "vbsFileName=start_camera_import.vbs"
 set "sourceVbsPath=\\aerofile\Files\USA\Engineering\10. Released Software\Systems Manufacturing Support\VBS Files\%vbsFileName%"
 set "destinationVbsPath=%USERPROFILE%\%vbsFileName%"
 set "taskName=CameraImportStartup"
@@ -24,8 +24,21 @@ if errorlevel 1 (
 
 echo VBS file copied to "%destinationVbsPath%"
 
+REM --- Activate Conda Environment ---
+call conda activate production-2.0
+
+if errorlevel 1 (
+    echo Error: Failed to activate conda environment.
+    pause
+    exit /b 1
+)
+
+echo Conda environment activated.
+
 REM --- Install Python Libraries ---
 pip install pystray pillow
+pip install pywin32
+pip install wmi
 
 if errorlevel 1 (
     echo Error: Failed to install Python libraries.
@@ -36,7 +49,7 @@ if errorlevel 1 (
 echo Python libraries installed successfully.
 
 REM --- Schedule Task ---
-schtasks /create /tn "%taskName%" /tr "wscript \"%destinationVbsPath%\"" /sc onstart /ru SYSTEM
+schtasks /create /tn "%taskName%" /tr "wscript \"%destinationVbsPath%\"" /sc onstart
 
 if errorlevel 1 (
     echo Error: Failed to create scheduled task.
