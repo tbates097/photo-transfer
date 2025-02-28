@@ -5,6 +5,9 @@ import win32file
 import win32api
 import wmi
 import pythoncom
+import win32com.client
+import win32com.shell.shell as shell
+import win32com.shell.shellcon as shellcon
 import subprocess
 import tkinter as tk
 from tkinter import simpledialog, messagebox
@@ -12,6 +15,12 @@ from datetime import datetime
 import threading
 import logging
 from collections import deque
+import ctypes
+from ctypes import wintypes
+import win32security
+import ntsecuritycon as con
+import pystray
+from PIL import Image, ImageDraw
 
 # Set up logging
 logging.basicConfig(
@@ -128,9 +137,54 @@ def copy_files(source_path, destination_path, serial_number, file_types=None):
     
     # Create a date-based subfolder with serial number
     today = datetime.now().strftime("%Y-%m-%d")
-    backup = os.environ['USERPROFILE'] + '\\Camera_Backups'
+    backup = os.path.join(os.environ['USERPROFILE'], 'Camera_Backups')
     backup_folder = os.path.join(backup, f"Canon_Import_{today}_{serial_number}")
-    os.makedirs(backup_folder, exist_ok=True)
+    
+    # Create backup directory with explicit permissions
+    try:
+        # Create parent backup directory if it doesn't exist
+        if not os.path.exists(backup):
+            os.makedirs(backup)
+            # Set full control permissions for the current user
+            username = os.environ.get('USERNAME')
+            domain = os.environ.get('USERDOMAIN')
+            user_sid, domain, type = win32security.LookupAccountName(domain, username)
+            
+            # Get DACL
+            security_descriptor = win32security.GetFileSecurity(backup, win32security.DACL_SECURITY_INFORMATION)
+            dacl = security_descriptor.GetSecurityDescriptorDacl()
+            
+            # Add full control for current user
+            dacl.AddAccessAllowedAce(
+                win32security.ACL_REVISION,
+                con.FILE_ALL_ACCESS,
+                user_sid
+            )
+            
+            # Set the modified DACL
+            security_descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
+            win32security.SetFileSecurity(
+                backup,
+                win32security.DACL_SECURITY_INFORMATION,
+                security_descriptor
+            )
+            
+        # Create the specific backup folder
+        if not os.path.exists(backup_folder):
+            os.makedirs(backup_folder)
+            # Set same permissions on the subfolder
+            security_descriptor = win32security.GetFileSecurity(backup, win32security.DACL_SECURITY_INFORMATION)
+            win32security.SetFileSecurity(
+                backup_folder,
+                win32security.DACL_SECURITY_INFORMATION,
+                security_descriptor
+            )
+            
+    except Exception as e:
+        error_msg = f"Error setting up backup directory: {e}"
+        logging.error(error_msg)
+        messagebox.showerror("Directory Error", error_msg)
+        return []
     
     network_folder = os.path.join(destination_path, f'Canon_Import_{today}_{serial_number}')
     os.makedirs(network_folder, exist_ok=True)
@@ -213,7 +267,7 @@ def copy_files(source_path, destination_path, serial_number, file_types=None):
             logging.error("Could not get shell namespace for temp folder")
             return copied_files
 
-                # Copy files to temp folder first
+        # Copy files to temp folder first
         for file_item in canon_folder.Items():
             file_name = file_item.Name
             logging.info(f"Found file: {file_name}")
@@ -270,7 +324,7 @@ def copy_files(source_path, destination_path, serial_number, file_types=None):
     
     return copied_files
 
-def delete_files(file_list, prompt_confirmation=True):
+def delete_files(file_list, prompt_confirmation=False):
     """
     Delete files from the camera after successful transfer
     
@@ -285,87 +339,101 @@ def delete_files(file_list, prompt_confirmation=True):
         logging.info("No files to delete.")
         return 0
     
-    proceed = True
-    if prompt_confirmation:
-        proceed = messagebox.askyesno(
-            "Confirm Deletion", 
-            f"Delete {len(file_list)} files from camera?"
-        )
+    deleted_count = 0
     
-    if proceed:
-        deleted_count = 0
-        import win32com.client
-        shell = win32com.client.Dispatch("Shell.Application")
+    # Get camera path using existing method
+    shell_app = win32com.client.Dispatch("Shell.Application")
+    this_pc = shell_app.NameSpace("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+    if not this_pc:
+        logging.error("Failed to get 'This PC' folder for deletion")
+        return 0
         
-        # Get path to camera files
-        this_pc = shell.NameSpace("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
-        if not this_pc:
-            logging.error("Failed to get 'This PC' folder for deletion")
-            return 0
-            
-        # Navigate to camera folder
-        camera_item = None
-        for item in this_pc.Items():
-            if "Canon EOS R100" in item.Name:
-                camera_item = item
-                break
+    # Navigate to camera folder
+    camera_item = None
+    for item in this_pc.Items():
+        if "Canon EOS R100" in item.Name:
+            camera_item = item
+            break
+    
+    if not camera_item:
+        logging.error("Could not find Canon EOS R100 in This PC for deletion")
+        return 0
         
-        if not camera_item:
-            logging.error("Could not find Canon EOS R100 in This PC for deletion")
-            return 0
-            
-        camera_folder = camera_item.GetFolder
-        if not camera_folder:
-            logging.error("Could not get camera folder object for deletion")
-            return 0
-            
-        # Navigate to the file location
-        sd_folder = None
-        dcim_folder = None
-        canon_folder = None
+    camera_folder = camera_item.GetFolder
+    if not camera_folder:
+        logging.error("Could not get camera folder object for deletion")
+        return 0
         
-        for item in camera_folder.Items():
-            if item.Name == "SD":
-                sd_folder = item.GetFolder
+    # Navigate to the file location
+    sd_folder = None
+    dcim_folder = None
+    canon_folder = None
+    
+    for item in camera_folder.Items():
+        if item.Name == "SD":
+            sd_folder = item.GetFolder
+            break
+            
+    if sd_folder:
+        for item in sd_folder.Items():
+            if item.Name == "DCIM":
+                dcim_folder = item.GetFolder
                 break
                 
-        if sd_folder:
-            for item in sd_folder.Items():
-                if item.Name == "DCIM":
-                    dcim_folder = item.GetFolder
+    if dcim_folder:
+        for item in dcim_folder.Items():
+            if item.Name == "100CANON":
+                canon_folder = item.GetFolder
+                break
+    
+    if not canon_folder:
+        logging.error("Could not navigate to 100CANON folder for deletion")
+        return 0
+    
+    # Process files
+    for file_info in file_list:
+        try:
+            file_name = file_info['name']
+            for item in canon_folder.Items():
+                if item.Name == file_name:
+                    try:
+                        logging.info(f"Attempting to delete: {file_name}")
+                        
+                        # Get the FolderItem object
+                        folder_item = canon_folder.ParseName(file_name)
+                        if folder_item:
+                            try:
+                                # Simple delete verb invocation
+                                folder_item.InvokeVerb("delete")
+                                
+                                # Verify deletion
+                                still_exists = False
+                                for check_item in canon_folder.Items():
+                                    if check_item.Name == file_name:
+                                        still_exists = True
+                                        break
+                                
+                                if not still_exists:
+                                    deleted_count += 1
+                                    logging.info(f"Successfully deleted: {file_name}")
+                                else:
+                                    logging.error(f"File still exists after deletion attempt: {file_name}")
+                                    
+                            except Exception as delete_error:
+                                logging.error(f"Delete operation failed for {file_name}: {delete_error}")
+                        else:
+                            logging.error(f"Could not get FolderItem for {file_name}")
+                            
+                    except Exception as e:
+                        logging.error(f"Error processing file {file_name}: {e}")
                     break
                     
-        if dcim_folder:
-            for item in dcim_folder.Items():
-                if item.Name == "100CANON":
-                    canon_folder = item.GetFolder
-                    break
-        
-        if not canon_folder:
-            logging.error("Could not navigate to 100CANON folder for deletion")
-            return 0
-            
-        # Delete each file
-        for file_info in file_list:
-            try:
-                file_name = file_info['name']
-                for item in canon_folder.Items():
-                    if item.Name == file_name:
-                        # Use the Shell's Delete method
-                        # FO_DELETE = 3, FOF_ALLOWUNDO = 0x40
-                        canon_folder.ParseName(file_name).InvokeVerb("delete")
-                        deleted_count += 1
-                        logging.info(f"Deleted: {file_name}")
-                        break
-            except Exception as e:
-                logging.error(f"Failed to delete {file_name}: {e}")
-        
-        log_msg = f"Deleted {deleted_count} of {len(file_list)} files from camera."
-        logging.info(log_msg)
-        return deleted_count
-    else:
-        logging.info("Deletion cancelled.")
-        return 0
+        except Exception as e:
+            logging.error(f"Error processing {file_name}: {e}")
+    
+    log_msg = f"Deleted {deleted_count} of {len(file_list)} files from camera."
+    logging.info(log_msg)
+    return deleted_count
 
 def verify_backup(copied_files, destination_path, serial_number):
     """
@@ -422,7 +490,8 @@ def get_serial_number():
     # Create a root window but keep it hidden
     root = tk.Tk()
     root.withdraw()
-    
+    root.focus_force()
+
     # Show the dialog and get the serial number
     serial_number = simpledialog.askstring(
         "Camera Information", 
@@ -439,6 +508,33 @@ def get_serial_number():
     
     return serial_number
 
+def create_system_tray_icon(status_window):
+    """Create a system tray icon for the application"""
+    # Create a simple square icon
+    icon_size = 64
+    icon_image = Image.new('RGB', (icon_size, icon_size), 'black')
+    draw = ImageDraw.Draw(icon_image)
+    draw.rectangle([icon_size//4, icon_size//4, 3*icon_size//4, 3*icon_size//4], fill='white')
+
+    def show_window(icon, item):
+        status_window.deiconify()
+        status_window.lift()
+        status_window.focus_force()
+
+    def quit_window(icon, item):
+        icon.stop()
+        status_window.quit()
+
+    # Create the icon menu
+    menu = (
+        pystray.MenuItem("Show", show_window),
+        pystray.MenuItem("Quit", quit_window)
+    )
+
+    # Create the system tray icon
+    icon = pystray.Icon("camera_import", icon_image, "Camera Import", menu)
+    return icon
+
 def show_status_window():
     """
     Create a small status window to show the script is running
@@ -454,102 +550,128 @@ def show_status_window():
     status_text = tk.Label(status_window, text="", fg="blue")
     status_text.pack()
     
+    # Handle window close button
+    def on_closing():
+        status_window.withdraw()  # Hide the window instead of destroying
+        
+    status_window.protocol("WM_DELETE_WINDOW", on_closing)
+    
     # Hide window initially
     status_window.withdraw()
     
     return status_window, status_text
 
 def monitor_camera_thread(auto_delete, status_window, status_text):
-    """
-    Background thread to monitor for camera connection
-    """
-    # Initialize COM for this thread
-    import pythoncom
+    """Background thread to monitor for camera connection"""
     pythoncom.CoInitialize()
     
     camera_connected = False
+    processing_in_progress = False
+    last_camera_path = None  # Track the last camera path to detect reconnections
     
     while True:
         try:
             camera_path = get_camera_drive()
             
-            # Camera newly connected
-            if camera_path and not camera_connected:
-                # Show window when camera is connected
-                status_window.deiconify()
-                status_text.config(text=f"Camera detected at {camera_path}", fg="green")
-                logging.info(f"Canon camera detected at {camera_path}")
+            # Reset state if camera is disconnected
+            if not camera_path:
+                if camera_connected:
+                    logging.info("Camera disconnected. Waiting for next connection.")
+                camera_connected = False
+                processing_in_progress = False
+                last_camera_path = None
+                status_window.withdraw()
+                continue
+                
+            # Only process if this is a new camera connection
+            if camera_path and camera_path != last_camera_path and not camera_connected and not processing_in_progress:
+                processing_in_progress = True
                 camera_connected = True
-                
-                # Wait a moment for the connection to stabilize
-                time.sleep(2)
-                
-                # Get serial number
-                serial_number = get_serial_number()
+                last_camera_path = camera_path
                 
                 try:
-                    o_drive_path = find_folder(serial_number)
-                    logging.info(f"Found folder: {o_drive_path}")
-                    if not o_drive_path:
-                        error_msg = f"Could not find folder for serial: {serial_number}"
-                        logging.error(error_msg)
-                        status_text.config(text=error_msg, fg="red")
-                        messagebox.showerror("Folder Error", f"Could not find folder for camera {serial_number}")
-                        camera_connected = False
-                        status_window.withdraw()  # Hide window on error
-                        continue
-                        
-                    destination_path = os.path.join(o_drive_path, 'Photos')
-                    if not os.path.exists(destination_path):
-                        os.makedirs(destination_path, exist_ok=True)
-
-                    # Copy files from camera
-                    copied_files = []
-                    print(f'camera_path: {camera_path}')
-                    status_text.config(text="Copying files from camera...")
-                    logging.info(f"Attempting to copy files from camera: {camera_path}")
-                    copied_files = copy_files(camera_path, destination_path, serial_number)
-                    print(f'copied_files: {copied_files}')
+                    # Show window when camera is connected
+                    status_window.deiconify()
+                    status_text.config(text=f"Camera detected at {camera_path}", fg="green")
+                    logging.info(f"Canon camera detected at {camera_path}")
                     
-                    if copied_files:
-                        status_text.config(text="Verifying backup...")
-                        if verify_backup(copied_files, destination_path, serial_number):
-                            status_text.config(text="Backup verification successful!")
-                            if auto_delete:
-                                status_text.config(text="Deleting files from camera...")
-                                delete_files(copied_files, not auto_delete)
-                            status_text.config(text="Import complete!", fg="green")
-                            # Keep window visible for 5 seconds after completion
-                            status_window.after(5000, status_window.withdraw)
-                        else:
-                            error_msg = "Backup verification FAILED!"
-                            status_text.config(text=error_msg, fg="red")
+                    # Wait a moment for the connection to stabilize
+                    time.sleep(2)
+                    
+                    # Get serial number
+                    serial_number = get_serial_number()
+                    
+                    # If user cancelled serial number input, reset states
+                    if serial_number == "UNKNOWN":
+                        logging.info("User cancelled serial number input")
+                        status_window.withdraw()
+                        camera_connected = False
+                        processing_in_progress = False
+                        last_camera_path = None
+                        continue
+                    
+                    try:
+                        o_drive_path = find_folder(serial_number)
+                        logging.info(f"Found folder: {o_drive_path}")
+                        if not o_drive_path:
+                            error_msg = f"Could not find folder for serial: {serial_number}"
                             logging.error(error_msg)
-                            messagebox.showerror("Verification Error", "Backup verification failed. Files will not be deleted.")
-                    else:
-                        status_text.config(text="No files to copy", fg="blue")
-                        logging.info("No files found to copy")
-                        # Keep window visible for 3 seconds when no files found
-                        status_window.after(3000, status_window.withdraw)
-                except Exception as e:
-                    error_msg = f"Error processing camera: {e}"
-                    status_text.config(text=error_msg, fg="red")
-                    logging.error(error_msg)
-                    messagebox.showerror("Processing Error", error_msg)
-                    status_window.withdraw()  # Hide window on error
-            
-            # Camera disconnected
-            elif not camera_path and camera_connected:
-                logging.info("Camera disconnected. Waiting for next connection.")
-                camera_connected = False
-                status_window.withdraw()  # Hide window when camera disconnected
+                            status_text.config(text=error_msg, fg="red")
+                            messagebox.showerror("Folder Error", f"Could not find folder for camera {serial_number}")
+                            status_window.withdraw()
+                            camera_connected = False
+                            processing_in_progress = False
+                            last_camera_path = None
+                            continue
+                            
+                        destination_path = os.path.join(o_drive_path, 'Photos')
+                        if not os.path.exists(destination_path):
+                            os.makedirs(destination_path, exist_ok=True)
+
+                        # Copy files from camera
+                        copied_files = []
+                        status_text.config(text="Copying files from camera...")
+                        logging.info(f"Attempting to copy files from camera: {camera_path}")
+                        copied_files = copy_files(camera_path, destination_path, serial_number)
+                        
+                        if copied_files:
+                            status_text.config(text="Verifying backup...")
+                            if verify_backup(copied_files, destination_path, serial_number):
+                                status_text.config(text="Backup verification successful!")
+                                if auto_delete:
+                                    status_text.config(text="Deleting files from camera...")
+                                    delete_files(copied_files, False)  # Don't prompt since auto_delete is True
+                                status_text.config(text="Import complete!", fg="green")
+                                # Keep window visible for 5 seconds after completion
+                                status_window.after(5000, status_window.withdraw)
+                            else:
+                                error_msg = "Backup verification FAILED!"
+                                status_text.config(text=error_msg, fg="red")
+                                logging.error(error_msg)
+                                messagebox.showerror("Verification Error", "Backup verification failed. Files will not be deleted.")
+                        else:
+                            status_text.config(text="No files to copy", fg="blue")
+                            logging.info("No files found to copy")
+                            # Keep window visible for 3 seconds when no files found
+                            status_window.after(3000, status_window.withdraw)
+                    except Exception as e:
+                        error_msg = f"Error processing camera: {e}"
+                        status_text.config(text=error_msg, fg="red")
+                        logging.error(error_msg)
+                        messagebox.showerror("Processing Error", error_msg)
+                        status_window.withdraw()
+                finally:
+                    processing_in_progress = False
             
         except Exception as e:
             error_msg = f"Error in monitor thread: {e}"
             logging.error(error_msg)
-            status_window.withdraw()  # Hide window on error
+            status_window.withdraw()
+            camera_connected = False
+            processing_in_progress = False
+            last_camera_path = None
         
-        time.sleep(5)
+        time.sleep(2)  # Reduced sleep time for more responsive detection
 
 def create_batch_file():
     """Create a batch file to launch the Python script"""
@@ -576,6 +698,9 @@ def main():
     # Create status window (initially hidden)
     status_window, status_text = show_status_window()
     
+    # Create system tray icon
+    icon = create_system_tray_icon(status_window)
+    
     # Start monitoring thread
     monitor_thread = threading.Thread(
         target=monitor_camera_thread,
@@ -584,8 +709,18 @@ def main():
     )
     monitor_thread.start()
     
+    # Run the system tray icon in a separate thread
+    icon_thread = threading.Thread(target=icon.run, daemon=True)
+    icon_thread.start()
+    
     # Start the GUI main loop
-    status_window.mainloop()
+    try:
+        status_window.mainloop()
+    finally:
+        # Cleanup when the program exits
+        if icon_thread.is_alive():
+            icon.stop()
+        logging.info("Application shutting down")
 
 if __name__ == "__main__":
     main()
