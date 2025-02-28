@@ -21,6 +21,7 @@ import win32security
 import ntsecuritycon as con
 import pystray
 from PIL import Image, ImageDraw
+import sys
 
 # Set up logging
 logging.basicConfig(
@@ -143,31 +144,31 @@ def copy_files(source_path, destination_path, serial_number, file_types=None):
     # Create backup directory with explicit permissions
     try:
         # Create parent backup directory if it doesn't exist
-        if not os.path.exists(backup):
-            os.makedirs(backup)
+        #if not os.path.exists(backup):
+            #os.makedirs(backup)
             # Set full control permissions for the current user
-            username = os.environ.get('USERNAME')
-            domain = os.environ.get('USERDOMAIN')
-            user_sid, domain, type = win32security.LookupAccountName(domain, username)
+            #username = os.environ.get('USERNAME')
+            #domain = os.environ.get('USERDOMAIN')
+            #user_sid, domain, type = win32security.LookupAccountName(domain, username)
             
             # Get DACL
-            security_descriptor = win32security.GetFileSecurity(backup, win32security.DACL_SECURITY_INFORMATION)
-            dacl = security_descriptor.GetSecurityDescriptorDacl()
+            #security_descriptor = win32security.GetFileSecurity(backup, win32security.DACL_SECURITY_INFORMATION)
+            #dacl = security_descriptor.GetSecurityDescriptorDacl()
             
             # Add full control for current user
-            dacl.AddAccessAllowedAce(
-                win32security.ACL_REVISION,
-                con.FILE_ALL_ACCESS,
-                user_sid
-            )
+            #dacl.AddAccessAllowedAce(
+                #win32security.ACL_REVISION,
+                #con.FILE_ALL_ACCESS,
+                #user_sid
+            #)
             
             # Set the modified DACL
-            security_descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
-            win32security.SetFileSecurity(
-                backup,
-                win32security.DACL_SECURITY_INFORMATION,
-                security_descriptor
-            )
+            #security_descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
+            #win32security.SetFileSecurity(
+                #backup,
+                #win32security.DACL_SECURITY_INFORMATION,
+                #security_descriptor
+            #)
             
         # Create the specific backup folder
         if not os.path.exists(backup_folder):
@@ -688,9 +689,53 @@ def create_batch_file():
     
     return batch_path
 
+def ensure_local_copy():
+    """
+    Ensure we're running from a writable location by copying to AppData if needed
+    Returns True if we need to restart from the local copy
+    """
+    try:
+        # Get the current script path
+        current_script = os.path.abspath(sys.argv[0])
+        script_dir = os.path.dirname(current_script)
+        
+        # Try to create a test file to check if directory is writable
+        test_file = os.path.join(script_dir, 'test_write.tmp')
+        try:
+            with open(test_file, 'w') as f:
+                f.write('test')
+            os.remove(test_file)
+            return False  # Location is writable, no need to copy
+        except (PermissionError, OSError):
+            # Location is not writable, need to copy to AppData
+            local_dir = os.path.join(os.environ['APPDATA'], 'CameraImport')
+            os.makedirs(local_dir, exist_ok=True)
+            
+            # Copy the script to the local directory
+            local_script = os.path.join(local_dir, 'CameraAutoImport.py')
+            if not os.path.exists(local_script) or \
+               os.path.getmtime(current_script) > os.path.getmtime(local_script):
+                shutil.copy2(current_script, local_script)
+            
+            # If we're not already running from the local copy, we need to restart
+            if os.path.normpath(current_script) != os.path.normpath(local_script):
+                return True, local_script
+            
+            return False
+            
+    except Exception as e:
+        logging.error(f"Error in ensure_local_copy: {e}")
+        return False
+
 def main():
-    # Create batch file if it doesn't exist
-    batch_path = create_batch_file()
+    # Check if we need to run from a local copy
+    should_restart = ensure_local_copy()
+    if isinstance(should_restart, tuple):
+        should_restart, local_path = should_restart
+        if should_restart:
+            # Start the local copy and exit this instance
+            subprocess.Popen([sys.executable, local_path])
+            sys.exit(0)
     
     # Configure whether to auto-delete files after transfer
     AUTO_DELETE = True

@@ -1,4 +1,3 @@
 @echo off
-    cd /d "c:\Users\tbates\Python\photo-transfer"
+    cd /d "K:\10. Released Software\Systems Manufacturing Support\Photo Transfer"
     python CameraAutoImport.py
-    
