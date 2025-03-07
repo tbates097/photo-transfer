@@ -22,6 +22,9 @@ import ntsecuritycon as con
 import pystray
 from PIL import Image, ImageDraw
 import sys
+import socket
+import tempfile
+import atexit
 
 # Set up logging
 logging.basicConfig(
@@ -31,43 +34,64 @@ logging.basicConfig(
     filemode='a'
 )
 
+def ensure_single_instance():
+    """Ensure only one instance of the script runs"""
+    # Create a unique socket name based on the script path
+    socket_name = "camera_import_singleton"
+    
+    try:
+        # Try to create and bind a socket
+        global singleton_socket
+        singleton_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        singleton_socket.bind(('localhost', 12345))
+        logging.info("Starting new instance")
+        
+        # Register cleanup on exit
+        atexit.register(lambda: singleton_socket.close())
+        return True
+    except:
+        logging.warning("Another instance is already running")
+        #messagebox.showwarning("Already Running", "Camera Import is already running in the background.")
+        sys.exit(1)
+
 def find_folder(search_str):
-        base_path = 'O:/'  # Base path
-        try:
-            # Use a queue for breadth-first search
-            queue = deque([base_path])
+    """Find folder containing the search string in Orders directory"""
+    base_path = 'O:/'  # Base path
+    try:
+        # Use a queue for breadth-first search
+        queue = deque([base_path])
+        
+        while queue:
+            current_path = queue.popleft()
             
-            while queue:
-                current_path = queue.popleft()
-                
-                try:
-                    with os.scandir(current_path) as it:
-                        for entry in it:
-                            if entry.is_dir():  # Check if the entry is a directory
-                                # Debugging print to see what folder is being checked
-                                # print(f"Checking folder: {entry.path}")
-                                
-                                # Check if the search string is in the directory name
-                                if search_str in entry.name:
-                                    return entry.path
-                                
-                                # Add subdirectory to the queue for later checking
-                                queue.append(entry.path)
-                
-                except PermissionError as e:
-                    print(f"PermissionError accessing {current_path}: {e}")
-                    continue  # Skip folders that cannot be accessed
-                except FileNotFoundError as e:
-                    print(f"FileNotFoundError: {e}")
-                    continue  # Skip if a directory is not found
-                except Exception as e:
-                    print(f"An unexpected error occurred at {current_path}: {e}")
-                    continue  # Catch any other unexpected errors
+            try:
+                with os.scandir(current_path) as it:
+                    for entry in it:
+                        if entry.is_dir():  # Check if the entry is a directory
+                            # Debugging print to see what folder is being checked
+                            # print(f"Checking folder: {entry.path}")
+                            
+                            # Check if the search string is in the directory name
+                            if search_str in entry.name:
+                                return entry.path
+                            
+                            # Add subdirectory to the queue for later checking
+                            queue.append(entry.path)
+            
+            except PermissionError as e:
+                print(f"PermissionError accessing {current_path}: {e}")
+                continue  # Skip folders that cannot be accessed
+            except FileNotFoundError as e:
+                print(f"FileNotFoundError: {e}")
+                continue  # Skip if a directory is not found
+            except Exception as e:
+                print(f"An unexpected error occurred at {current_path}: {e}")
+                continue  # Catch any other unexpected errors
     
-        except Exception as e:
-            print(f"An error occurred in the main function: {e}")
+    except Exception as e:
+        print(f"An error occurred in the main function: {e}")
     
-        return None  # Return None if the folder isn't found
+    return None  # Return None if the folder isn't found
 
 def get_camera_drive():
     """
@@ -663,7 +687,7 @@ def monitor_camera_thread(auto_delete, status_window, status_text):
                         status_window.withdraw()
                 finally:
                     processing_in_progress = False
-            
+
         except Exception as e:
             error_msg = f"Error in monitor thread: {e}"
             logging.error(error_msg)
@@ -672,22 +696,11 @@ def monitor_camera_thread(auto_delete, status_window, status_text):
             processing_in_progress = False
             last_camera_path = None
         
-        time.sleep(2)  # Reduced sleep time for more responsive detection
+        time.sleep(5)  # Reduced sleep time for more responsive detection
 
 def create_batch_file():
-    """Create a batch file to launch the Python script"""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    batch_path = os.path.join(script_dir, "start_camera_import.bat")
-    
-    batch_contents = f'''@echo off
-    cd /d "{script_dir}"
-    python CameraAutoImport.py
-    '''
-    
-    with open(batch_path, 'w') as f:
-        f.write(batch_contents)
-    
-    return batch_path
+    """This function is no longer needed and should be removed"""
+    pass  # Placeholder to indicate function is intentionally empty
 
 def ensure_local_copy():
     """
@@ -728,6 +741,9 @@ def ensure_local_copy():
         return False
 
 def main():
+    # Ensure only one instance runs
+    ensure_single_instance()
+    
     # Check if we need to run from a local copy
     should_restart = ensure_local_copy()
     if isinstance(should_restart, tuple):

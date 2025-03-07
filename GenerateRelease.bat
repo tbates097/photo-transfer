@@ -5,7 +5,7 @@ set "deployment_location=K:\10. Released Software\Systems Manufacturing Support\
 set "local_git_repository=C:\Users\tbates\Python\photo-transfer"
 set "repository_name=Photo Transfer"
 
-set "filelist=CameraAutoImport.py SetupTaskScheduler.bat"
+set "filelist=CameraAutoImport.py SetupTaskScheduler.bat changelog.md README.md"
 
 echo This script will overwrite all files in %deployment_location%
 pause
